@@ -11,12 +11,7 @@ import {
 interface RoutesProps {}
 
 const Routing: React.FC<RoutesProps> = () => (
-  <BrowserRouter
-    future={{
-      v7_startTransition: true,
-      v7_relativeSplatPath: true,
-    }}
-  >
+  <BrowserRouter>
     <SideBar />
     <UploadImage />
     <Routes>

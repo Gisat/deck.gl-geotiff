@@ -3,7 +3,6 @@ import commonjs from '@rollup/plugin-commonjs';
 import typescript from '@rollup/plugin-typescript';
 import terser from '@rollup/plugin-terser';
 import json from '@rollup/plugin-json';
-import filesize from 'rollup-plugin-filesize';
 import webWorkerLoader from 'rollup-plugin-web-worker-loader';
 import path from 'path';
 
@@ -55,7 +54,6 @@ const getPlugins = (isEsm) => [
     declarationDir: isEsm ? 'dist/esm/types' : undefined,
     rootDir: 'src',
   }),
-  filesize(),
 ];
 
 export default [
