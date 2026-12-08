@@ -1,3 +1,9 @@
+## [2.7.1-dev.1](https://github.com/Gisat/deck.gl-geotiff/compare/v2.7.0...v2.7.1-dev.1) (2026-12-08)
+
+### Bug Fixes
+
+* **deps:** remediate Dependabot alerts and prune redundant dev dependencies ([1f0b206](https://github.com/Gisat/deck.gl-geotiff/commit/1f0b2064191764edcc7cc072161427a92a2ef15f)), closes [#171](https://github.com/Gisat/deck.gl-geotiff/issues/171)
+
 ## [2.7.0](https://github.com/Gisat/deck.gl-geotiff/compare/v2.6.0...v2.7.0) (2026-11-06)
 
 ### Features
