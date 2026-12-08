@@ -39,16 +39,20 @@
     "eslint": "^9.39.3",
     "eslint-plugin-react": "^7.37.5",
     "globals": "^17.4.0",
-    "rollup-plugin-web-worker-loader": "^1.7.0",
     "semantic-release": "^25.0.3",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.57.2"
   },
   "resolutions": {
     "@types/react": "^18.3.28",
+    "cross-spawn": "^7.1.0",
+    "fast-xml-parser": "^5.12.1",
     "fflate": "0.7.5",
+    "glob": "^14.0.6",
     "js-yaml": "^4.3.2",
-    "tar": "^7.5.22"
+    "pacote": "^21.5.1",
+    "tar": "^7.5.24",
+    "terser": "^5.51.3"
   },
   "packageManager": "yarn@4.12.0"
 }
