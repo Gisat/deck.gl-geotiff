@@ -22,6 +22,45 @@ import { isF32NoData } from './lib/numberUtils';
 // Maps to pre-computed terrain meshes (same structure as single-band cache).
 const GLOBAL_MULTI_BAND_CACHE = new Map<string, TileResult>();
 
+// Bound the global multi-band cache the same way TileCacheManager bounds its tile-result
+// cache: keep 32 tiles' worth of meshes, multiplied by the number of bands so that
+// switching channels still hits the cache. On hit we refresh recency (delete + re-set).
+const GLOBAL_MULTI_BAND_CACHE_TILES = 32;
+
+// Delimiter between a cache key's URL and its tile identifiers. It is a NUL byte so it
+// cannot occur in a URL, which lets clearUrlScopedState match a URL exactly instead of by
+// prefix (e.g. ".../dem.tif" must not purge ".../dem.tif.v2").
+const MULTI_BAND_CACHE_KEY_DELIMITER = '\u0000';
+
+function buildMultiBandCacheKey(url: string, rest: string): string {
+  return `${url}${MULTI_BAND_CACHE_KEY_DELIMITER}${rest}`;
+}
+
+function multiBandCacheGet(key: string): TileResult | undefined {
+  const entry = GLOBAL_MULTI_BAND_CACHE.get(key);
+  if (!entry) return undefined;
+  GLOBAL_MULTI_BAND_CACHE.delete(key);
+  GLOBAL_MULTI_BAND_CACHE.set(key, entry);
+  return entry;
+}
+
+function multiBandCacheSet(key: string, value: TileResult, numBands: number): void {
+  GLOBAL_MULTI_BAND_CACHE.set(key, value);
+  const maxSize = GLOBAL_MULTI_BAND_CACHE_TILES * Math.max(1, numBands);
+  while (GLOBAL_MULTI_BAND_CACHE.size > maxSize) {
+    const oldestKey = GLOBAL_MULTI_BAND_CACHE.keys().next().value as string | undefined;
+    if (oldestKey === undefined) break;
+    GLOBAL_MULTI_BAND_CACHE.delete(oldestKey);
+  }
+}
+
+/**
+ * Maximum number of zoom levels a tile may be overzoomed beyond the resolution of its
+ * source overview. Beyond this, a tile covers fewer than 16 source pixels, so the mesh
+ * is stretched across a footprint larger than the tile.
+ */
+export const MAX_OVERZOOM_LEVELS = 4;
+
 const CogTilesGeoImageOptionsDefaults = {
   blurredTexture: true,
   // When true, log per-tile per-band min/max values for debugging (disabled by default)
@@ -62,6 +101,14 @@ class CogTiles {
   // Store initialization promise to prevent concurrent duplicate initializations
   private initializePromise?: Promise<void>;
 
+  // URL that initializePromise is currently initializing (may differ from lastInitializedUrl,
+  // which only reflects a completed init). Used to detect a URL change mid-init.
+  private initializingUrl?: string;
+
+  // Monotonic sequence to let a superseded init return without writing state or
+  // clearing a newer in-flight promise.
+  private initSequence = 0;
+
   // Track the last successfully initialized URL to detect URL changes
   private lastInitializedUrl?: string;
 
@@ -77,42 +124,29 @@ class CogTiles {
   }
 
   async initializeCog(url: string) {
-    // Reuse existing initialization while it is in progress, or when the same URL
-    // was already initialized on this instance.
-    if (this.initializePromise && (!this.cog || this.lastInitializedUrl === url)) {
+    // Reuse an in-flight init only when it targets the same URL.
+    if (this.initializePromise && this.initializingUrl === url) {
       return this.initializePromise;
     }
 
     // Fully reset COG-derived state when the URL changes so the instance can be
     // safely reinitialized against a different source.
     if (this.lastInitializedUrl !== undefined && this.lastInitializedUrl !== url) {
-      this.cache.clearAll();
-      // Clear multi-band cache entries for the old URL to prevent stale data
-      const keysToDelete: string[] = [];
-      GLOBAL_MULTI_BAND_CACHE.forEach((_, key) => {
-        if (key.startsWith(this.lastInitializedUrl!)) {
-          keysToDelete.push(key);
-        }
-      });
-      keysToDelete.forEach(key => GLOBAL_MULTI_BAND_CACHE.delete(key));
-      
-      this.cog = undefined;
-      this.cogOrigin = [0, 0];
-      this.cogZoomLookup = [];
-      this.cogResolutionLookup = [];
-      this.cogMeshMaxErrorLookup = [];
-      this.tileSize = 256;
-      this.zoomRange = [0, 0];
-      this.bounds = [0, 0, 0, 0];
-      this.bandDescriptions = [];
-      this.initializePromise = undefined;
-      this.lastInitializedUrl = undefined;
+      this.clearUrlScopedState();
+    }
+
+    // Also reset when a different URL is mid-init: the newer init supersedes it.
+    if (this.initializingUrl !== undefined && this.initializingUrl !== url) {
+      this.clearUrlScopedState();
     }
 
     // If COG already loaded and URL matches, return the existing promise
     if (this.cog && this.lastInitializedUrl === url) {
       return this.initializePromise ?? Promise.resolve();
     }
+
+    const sequence = ++this.initSequence;
+    this.initializingUrl = url;
 
     this.initializePromise = (async () => {
       try {
@@ -122,12 +156,16 @@ class CogTiles {
         // accidentally active in geotiff 3.0.3 (due to a null vs undefined bug there).
         // blockSize defaults to 65536 (64KB) and can be tuned via GeoImageOptions.
         const blockSize = this.options.blockSize ?? 65536;
-        this.cog = await (fromUrl as any)(url, { blockSize } as BlockedSourceOptions);
-        const imagePromise = this.cog!.getImage();
+        const cog = await (fromUrl as any)(url, { blockSize } as BlockedSourceOptions);
+        const imagePromise = cog.getImage();
         this.cache.setImage(0, imagePromise);  // Cache base image (index 0) to avoid re-fetching during getTileFromImage
         const image = await imagePromise;
         const fileDirectory = image.fileDirectory;
 
+        // Superseded by a newer init: stop without writing state.
+        if (sequence !== this.initSequence) return;
+
+        this.cog = cog;
         this.cogOrigin = image.getOrigin();
 
         this.options.noDataValue ??= getNoDataValue(image);
@@ -165,6 +203,9 @@ class CogTiles {
 
         [this.cogZoomLookup, this.cogResolutionLookup] = await buildCogZoomResolutionLookup(this.cog!);
 
+        // Superseded by a newer init: stop without writing state.
+        if (sequence !== this.initSequence) return;
+
     // Only compute quantized meshMaxError lookup for terrain COGs
     if (this.options.type === 'terrain') {
       this.computeMeshMaxErrorLookup();
@@ -184,7 +225,10 @@ class CogTiles {
           this.tileSize, image.getResolution()[0], await this.cog!.getImageCount()
         );
 
-            this.bounds = calculateBoundsAsLatLon(image.getBoundingBox());
+        // Final guard: another init may have started during getImageCount().
+        if (sequence !== this.initSequence) return;
+
+        this.bounds = calculateBoundsAsLatLon(image.getBoundingBox());
 
         // Initialize TileReader with buffer utilities
         this.tileReader = new TileReader({
@@ -195,8 +239,11 @@ class CogTiles {
         // Mark initialization complete for this URL (used to detect URL changes)
         this.lastInitializedUrl = url;
       } catch (error) {
-        // Reset initialization promise on error so retry can be attempted
-        this.initializePromise = undefined;
+        // Only a still-current init may reset shared state on failure.
+        if (sequence === this.initSequence) {
+          this.initializePromise = undefined;
+          this.initializingUrl = undefined;
+        }
         /* eslint-disable no-console */
         console.error(`[CogTiles] Failed to initialize COG from ${url}:`, error);
         throw error;
@@ -204,6 +251,41 @@ class CogTiles {
     })();
 
     return this.initializePromise;
+  }
+
+  /**
+   * Resets all COG-derived state and URL-scoped caches so the instance can be
+   * reinitialized against a different source. Leaves the in-flight promise bookkeeping
+   * to the caller.
+   */
+  private clearUrlScopedState(): void {
+    this.cache.clearAll();
+    // Clear multi-band cache entries for the old URL to prevent stale data
+    const oldUrl = this.lastInitializedUrl ?? this.initializingUrl;
+    if (oldUrl !== undefined) {
+      const prefix = `${oldUrl}${MULTI_BAND_CACHE_KEY_DELIMITER}`;
+      const keysToDelete: string[] = [];
+      GLOBAL_MULTI_BAND_CACHE.forEach((_, key) => {
+        if (key.startsWith(prefix)) {
+          keysToDelete.push(key);
+        }
+      });
+      keysToDelete.forEach(key => GLOBAL_MULTI_BAND_CACHE.delete(key));
+    }
+
+    this.cog = undefined;
+    this.cogOrigin = [0, 0];
+    this.cogZoomLookup = [];
+    this.cogResolutionLookup = [];
+    this.cogMeshMaxErrorLookup = [];
+    this.tileSize = 256;
+    this.zoomRange = [0, 0];
+    this.bounds = [0, 0, 0, 0];
+    this.bandDescriptions = [];
+    this.tileReader = undefined;
+    this.initializePromise = undefined;
+    this.initializingUrl = undefined;
+    this.lastInitializedUrl = undefined;
   }
 
   getZoomRange() {
@@ -274,11 +356,13 @@ class CogTiles {
     const imageIndex = this.getImageIndexForZoomLevel(z);
     const imageZoom = this.cogZoomLookup[imageIndex];
     const zoomDiff = Math.max(0, z - imageZoom);
-    const clampedDiff = Math.min(zoomDiff, 4);
+    const clampedDiff = Math.min(zoomDiff, MAX_OVERZOOM_LEVELS);
+    // The cap keeps the read window at >= tileSize >> 4 (16px for a 256px tile): beyond it the
+    // tile covers fewer than 16 source pixels and the mesh is stretched past the tile footprint.
     return this.tileSize >> clampedDiff;
   }
 
-  async getTileFromImage(tileX: number, tileY: number, zoom: number, fetchSize?: number, signal?: AbortSignal) {
+  async getTileFromImage(tileX: number, tileY: number, zoom: number, fetchSize?: number, signal?: AbortSignal): Promise<TypedArray[] | null> {
     // Create a fresh local AbortController for this specific fetch.
     // We do NOT pass `signal` directly to readRasters because deck.gl may reuse tile
     // objects whose signal is already aborted (same tile re-requested after viewport change).
@@ -351,9 +435,10 @@ class CogTiles {
     const readWidth = validReadMaxX - validReadX;
     const readHeight = validReadMaxY - validReadY;
 
-    // CHECK: If no overlap, return empty
+    // CHECK: If no overlap, return null so the tile renders nothing
+    // (a zero-filled raster would tessellate into a flat plane at elevation 0)
     if (readWidth <= 0 || readHeight <= 0) {
-      return [this.tileReader!.createEmptyTile(FETCH_SIZE)];
+      return null;
     }
 
     // 8. Calculate Offsets (Padding)
@@ -500,14 +585,12 @@ class CogTiles {
 
       const currentChannel = this.options.useChannel || 1; // 1-based
       // Cache key includes URL, meshMaxError, and skipTexture to account for dataset/option changes
-      const multiBandCacheKey = `${this.lastInitializedUrl}_${z}_${x}_${y}_${resolvedMeshMaxError}_${skipTextureFlag}_band_${currentChannel}`;
+      const multiBandCacheKey = buildMultiBandCacheKey(this.lastInitializedUrl as string, `${z}_${x}_${y}_${resolvedMeshMaxError}_${skipTextureFlag}_band_${currentChannel}`);
 
       // Check if this specific band is already cached
-      if (GLOBAL_MULTI_BAND_CACHE.has(multiBandCacheKey)) {
-        const cached = GLOBAL_MULTI_BAND_CACHE.get(multiBandCacheKey);
-        if (cached) {
-          return cached;
-        }
+      const cached = multiBandCacheGet(multiBandCacheKey);
+      if (cached) {
+        return cached;
       }
 
       // Not in cache — fetch all bands for this tile and populate the cache
@@ -523,10 +606,11 @@ class CogTiles {
           }
 
           // Cache all bands (indexed by 1-based channel: band 1, band 2, ..., band N)
+          const numBands = this.getNumChannels();
           allBands.forEach((bandResult, idx) => {
             const bandChannel = idx + 1; // Convert 0-based index to 1-based channel
-            const cacheKey = `${this.lastInitializedUrl}_${z}_${x}_${y}_${resolvedMeshMaxError}_${skipTextureFlag}_band_${bandChannel}`;
-            GLOBAL_MULTI_BAND_CACHE.set(cacheKey, bandResult);
+            const cacheKey = buildMultiBandCacheKey(this.lastInitializedUrl as string, `${z}_${x}_${y}_${resolvedMeshMaxError}_${skipTextureFlag}_band_${bandChannel}`);
+            multiBandCacheSet(cacheKey, bandResult, numBands);
           });
 
           // Return the requested band
@@ -575,6 +659,12 @@ class CogTiles {
       const scaledTileSize = this.getScaledTileSize(z);
       const requiredSize = scaledTileSize + (isKernel ? 2 : 1);
       const tileData = await this.getTileFromImage(x, y, z, requiredSize, controller.signal);
+
+      // Empty read (tile fully outside the COG): nothing to tessellate. Do not cache.
+      if (!tileData) {
+        this.cache.deleteTileResult(cacheKey);
+        return null;
+      }
 
       // === Step F: detect all-noData tiles before tessellation ===
       const raster = tileData[0];
@@ -718,8 +808,9 @@ class CogTiles {
 
     if (!maskPromise) {
       const controller = new AbortController();
-      maskPromise = (async (): Promise<Uint8ClampedArray> => {
+      maskPromise = (async (): Promise<Uint8ClampedArray | null> => {
         const tileData = await this.getTileFromImage(x, y, z, scaledTileSize + 2, controller.signal);
+        if (!tileData) return null;
         return ReliefCompositor.composeSwissRelief(
           tileData[0] as Float32Array,
           this.options,
@@ -735,6 +826,8 @@ class CogTiles {
     if (signal?.aborted) return null;
     const reliefMask = await maskPromise;
     if (signal?.aborted) return null;
+    // Empty read: nothing to render.
+    if (!reliefMask) return null;
 
     return this.geo.getMap({
       rasters: [reliefMask as any],
@@ -753,7 +846,7 @@ class CogTiles {
 
     if (!rasterPromise) {
       const controller = new AbortController();
-      rasterPromise = this.getTileFromImage(x, y, z, scaledTileSize, controller.signal) as Promise<TypedArray[]>;
+      rasterPromise = this.getTileFromImage(x, y, z, scaledTileSize, controller.signal);
       this.cache.setRaster(rasterKey, rasterPromise);
       rasterPromise.catch(() => this.cache.deleteRaster(rasterKey));
     }
@@ -761,6 +854,8 @@ class CogTiles {
     if (signal?.aborted) return null;
     const tileData = await rasterPromise;
     if (signal?.aborted) return null;
+    // Empty read: nothing to render.
+    if (!tileData) return null;
 
     return this.geo.getMap({
       rasters: [tileData[0]],
