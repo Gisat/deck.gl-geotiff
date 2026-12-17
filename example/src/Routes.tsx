@@ -2,7 +2,6 @@ import React from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import SideBar from './components/SideBar';
 import App from './App';
-import UploadImage from './components/UploadImage';
 import {
     CogBitmapLayerExample, CogMultibandExample,
     CogTerrainLayerExample, CogTerrainGlazeExample, CogTerrainKernelExample, CogAnimationExample, CogTransitionExample
@@ -13,7 +12,6 @@ interface RoutesProps {}
 const Routing: React.FC<RoutesProps> = () => (
   <BrowserRouter>
     <SideBar />
-    <UploadImage />
     <Routes>
       <Route path={'/'} element={<App />} />
       <Route path={'/cog-bitmap-layer-example'} element={<CogBitmapLayerExample />} />

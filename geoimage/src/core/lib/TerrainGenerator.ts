@@ -23,6 +23,9 @@ export class TerrainGenerator {
     const { width, height } = input;
     const isKernel = TerrainGenerator.isKernelMode(options);
     const baseSize = isKernel ? width - 2 : width - 1;
+    // 0-based source channel, captured once. Consumers only apply it when the buffer is
+    // actually interleaved; single-sample buffers start at offset 0.
+    const sourceChannelIndex = Math.max(0, options.useChannelIndex ?? (options.useChannel != null ? options.useChannel - 1 : 0));
 
     // 1. Compute Terrain Data (Extract Elevation)
     const terrain = this.computeTerrainData(input, options);
@@ -128,7 +131,8 @@ export class TerrainGenerator {
       const kernelTerrain = this.preserveNoDataForKernel(
         terrain,
         input.rasters[0],
-        options.noDataValue
+        options.noDataValue,
+        sourceChannelIndex,
       );
 
       // Compose Swiss relief using ReliefCompositor
@@ -167,7 +171,8 @@ export class TerrainGenerator {
       const kernelTerrain = this.preserveNoDataForKernel(
         terrain,
         input.rasters[0],
-        options.noDataValue
+        options.noDataValue,
+        sourceChannelIndex,
       );
       let kernelOutput: Float32Array;
       if (options.useSlope) {
@@ -207,7 +212,9 @@ export class TerrainGenerator {
       // Determine samplesPerPixel for interleaved buffers (fallback to 1)
       const samplesPerPixel = Math.max(1, Math.round((srcRaster.length) / (srcWidth * srcHeight)));
 
-      const channelIndex = options.useChannelIndex ?? (options.useChannel != null ? options.useChannel - 1 : 0);
+      // A single-sample buffer (band-interleaved read) has no per-pixel channel offset;
+      // only apply the channel offset when the buffer is actually interleaved.
+      const channelIndex = samplesPerPixel > 1 ? Math.min(sourceChannelIndex, samplesPerPixel - 1) : 0;
 
       const textureRaster = new Float32Array(baseSize * baseSize);
       for (let ty = 0; ty < baseSize; ty++) {
@@ -263,18 +270,24 @@ export class TerrainGenerator {
   private static preserveNoDataForKernel(
     terrain: Float32Array,
     sourceRaster: TypedArray | undefined,
-    noDataValue: number | undefined
+    noDataValue: number | undefined,
+    channelIndex = 0,
   ): Float32Array {
     const kernelTerrain = new Float32Array(terrain.length);
 
-    if (
-      noDataValue !== undefined &&
-      noDataValue !== null &&
-      sourceRaster &&
-      sourceRaster.length === terrain.length
-    ) {
+    // Derive the sample layout from the buffer, not from options: a single-band read
+    // has one sample per pixel, a pixel-interleaved read has one sample per band.
+    const samplesPerPixel = sourceRaster
+      ? Math.max(1, Math.round(sourceRaster.length / terrain.length))
+      : 0;
+    const hasMatchingLayout = sourceRaster
+      && samplesPerPixel >= 1
+      && samplesPerPixel * terrain.length === sourceRaster.length;
+
+    if (noDataValue !== undefined && noDataValue !== null && hasMatchingLayout) {
+      const offset = samplesPerPixel > 1 ? Math.min(channelIndex, samplesPerPixel - 1) : 0;
       for (let i = 0; i < terrain.length; i++) {
-        const sourceValue = (sourceRaster as any)[i];
+        const sourceValue = (sourceRaster as any)[i * samplesPerPixel + offset];
         const isNoData = isF32NoData(sourceValue, noDataValue);
 
         kernelTerrain[i] = isNoData ? (noDataValue as number) : terrain[i];
@@ -332,8 +345,12 @@ export class TerrainGenerator {
     const samplesPerPixel = isPlanar ? 1 : (channel.length / (width * height));
 
     // If planar, we already selected the correct array, so start at index 0.
-    // If interleaved, start at the index of the desired channel.
-    let pixel: number = isPlanar ? 0 : (optionsLocal.useChannelIndex ?? 0);
+    // If interleaved, start at the index of the desired channel. A buffer with one
+    // sample per pixel (e.g. a band-interleaved single-band read) has no offset to apply.
+    const requestedChannel = optionsLocal.useChannelIndex ?? 0;
+    let pixel: number = isPlanar
+      ? 0
+      : (samplesPerPixel > 1 ? Math.min(requestedChannel, samplesPerPixel - 1) : 0);
 
     const fallbackValue = options.terrainMinValue ?? 0;
     for (let y = 0; y < height; y++) {
