@@ -12,10 +12,10 @@ export default class TileCacheManager {
   private tileResultCache: Map<string, TileResultCacheEntry> = new Map();
   private readonly tileResultCacheMaxSize: number;
 
-  private rasterCache: Map<string, Promise<TypedArray[]>> = new Map();
+  private rasterCache: Map<string, Promise<TypedArray[] | null>> = new Map();
   private readonly rasterCacheMaxSize: number;
 
-  private reliefMaskCache: Map<string, Promise<Uint8ClampedArray>> = new Map();
+  private reliefMaskCache: Map<string, Promise<Uint8ClampedArray | null>> = new Map();
   private readonly reliefMaskCacheMaxSize: number;
 
   private imageCache: Map<number, Promise<GeoTIFFImage>> = new Map();
@@ -68,7 +68,7 @@ export default class TileCacheManager {
   }
 
   // Raster cache methods
-  getRaster(key: string): Promise<TypedArray[]> | undefined {
+  getRaster(key: string): Promise<TypedArray[] | null> | undefined {
     const p = this.rasterCache.get(key);
     if (!p) return undefined;
     // LRU touch
@@ -77,7 +77,7 @@ export default class TileCacheManager {
     return p;
   }
 
-  setRaster(key: string, p: Promise<TypedArray[]>): void {
+  setRaster(key: string, p: Promise<TypedArray[] | null>): void {
     this.rasterCache.set(key, p);
     p.catch(() => this.rasterCache.delete(key));
     if (this.rasterCache.size > this.rasterCacheMaxSize) {
@@ -95,7 +95,7 @@ export default class TileCacheManager {
   }
 
   // Relief mask cache methods
-  getReliefMask(key: string): Promise<Uint8ClampedArray> | undefined {
+  getReliefMask(key: string): Promise<Uint8ClampedArray | null> | undefined {
     const p = this.reliefMaskCache.get(key);
     if (!p) return undefined;
     // LRU touch
@@ -104,7 +104,7 @@ export default class TileCacheManager {
     return p;
   }
 
-  setReliefMask(key: string, p: Promise<Uint8ClampedArray>): void {
+  setReliefMask(key: string, p: Promise<Uint8ClampedArray | null>): void {
     this.reliefMaskCache.set(key, p);
     p.catch(() => this.reliefMaskCache.delete(key));
     if (this.reliefMaskCache.size > this.reliefMaskCacheMaxSize) {

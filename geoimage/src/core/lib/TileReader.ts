@@ -12,20 +12,6 @@ export default class TileReader {
     this.tileSize = params.tileSize;
   }
 
-  createEmptyTile(size?: number) {
-    const s = size || this.tileSize;
-    const channels = this.options.numOfChannels || 1;
-    const totalSize = s * s * channels;
-
-    const tileData = new Float32Array(totalSize);
-
-    if (this.options.noDataValue !== undefined) {
-      tileData.fill(this.options.noDataValue as number);
-    }
-
-    return tileData;
-  }
-
   createTileBuffer(dataType: string, tileSize: number, multiplier = 1): TypedArray {
     const length = tileSize * tileSize * multiplier;
     switch (dataType) {
