@@ -215,6 +215,16 @@ export default class CogBitmapLayer<ExtraPropsT extends object = object> extends
       this.state.bitmapCogTiles.options.useChannelIndex = null; // Clear cached index
     }
 
+    // Sync cacheAllBands so a runtime toggle (CogAnimationExample) takes effect, and drop
+    // the all-bands store when caching is switched off.
+    if (props?.cogBitmapOptions?.cacheAllBands !== oldProps.cogBitmapOptions?.cacheAllBands) {
+      const enabled = !!props.cogBitmapOptions?.cacheAllBands;
+      this.state.bitmapCogTiles.options.cacheAllBands = enabled;
+      if (!enabled) {
+        this.state.bitmapCogTiles.clearBitmapBandCache();
+      }
+    }
+
     if (props.workerUrl) {
       log.removed('workerUrl', 'loadOptions.terrain.workerUrl')();
     }

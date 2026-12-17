@@ -377,6 +377,13 @@ export default class CogTerrainLayer<ExtraPropsT extends object = object> extend
       this.state.terrainCogTiles.clearTileResultCache(); // Invalidate cached tiles from previous channel
     }
 
+    // Sync a runtime cacheAllBands toggle (e.g. a "Fetch all bands" button) and invalidate
+    // tiles so the next read uses the new strategy.
+    if (props?.terrainOptions?.cacheAllBands !== oldProps.terrainOptions?.cacheAllBands && this.state.terrainCogTiles) {
+      this.state.terrainCogTiles.options.cacheAllBands = !!props.terrainOptions?.cacheAllBands;
+      this.state.terrainCogTiles.clearTileResultCache();
+    }
+
     // Update kernel visualization options when hillshade/slope/relief settings change.
     // These affect tile texture generation — the cache must be cleared and options synced
     // so the next getTileData call uses the updated kernel settings.

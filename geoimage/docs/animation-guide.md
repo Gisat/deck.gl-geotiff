@@ -1,6 +1,6 @@
-# Multi-Band Terrain Animation Guide
+# Multi-Band Animation Guide (Terrain & Bitmap)
 
-This guide covers implementing smooth, real-time terrain animation using multi-band COG data and the `cacheAllBands` option.
+This guide covers implementing smooth, real-time animation using multi-band COG data and the `cacheAllBands` option, for terrain meshes and bitmap layers.
 
 ## What is Multi-Band Animation?
 
@@ -10,7 +10,7 @@ Multi-band COGs store multiple 2D rasters (bands/channels) in a single file. Com
 - **Multi-Temporal Monitoring**: Seasonal snapshots of terrain (e.g., glacier retreat tracking)
 - **Multi-Variable Analysis**: Different scalar fields (temperature, precipitation) in one file
 
-The `cacheAllBands` feature lets you fetch and cache all bands **once**, then smoothly switch between them with a slider—zero additional network requests.
+The `cacheAllBands` feature lets you fetch and cache all bands **once**, then smoothly switch between them with a slider—zero additional network requests. It works for terrain and bitmap layers, and for both planar layouts; on band-interleaved files "all bands" means one chunk per band rather than a single HTTP request.
 
 ---
 
@@ -222,15 +222,18 @@ export default TerrainAnimationExample;
 ### Memory Calculation
 
 ```
-Memory per tile = band_count × tile_size_float32
+Memory per tile = bands × tile_width × tile_height × bytes_per_sample
 
-Example:
-- 30 bands
-- 256×256 tile (converted to 257×257 for Martini)
-- Float32 (4 bytes per value)
+Terrain (Martini grid is 1px larger per side):
+  30 bands × 257 × 257 × 4 B ≈ 7.7 MB per tile
 
-Per tile: 30 × 257 × 257 × 4 = ~7.7 MB
-Per viewport (4–9 visible tiles): ~31–69 MB
+Bitmap (raw values, no mesh grid):
+  30 bands × 256 × 256 × 2 B (Int16) ≈ 3.9 MB per tile
+
+Retained tiles are bounded to 32 × band count (terrain: 32 meshes), but that is
+still a lot for wide products:
+- 30 bands, Int16, 12 tiles  → ~45 MB
+- 153 bands, Float32, 32 tiles → ~1.2 GB (do not use cacheAllBands here)
 ```
 
 ### Network Timing
@@ -243,10 +246,11 @@ Scenario 1: Single-band fetch (cacheAllBands: false)
 Total for 30 bands: 7.7 MB over 30 requests (~5–10 seconds on 4G)
 
 Scenario 2: Multi-band cache (cacheAllBands: true)
-- Initial fetch: 7.7 MB (1 HTTP request, ~2–5 seconds on 4G)
+- Pixel-interleaved: initial fetch is one request for the whole tile (~7.7 MB)
+- Band-interleaved: initial fetch is one chunk per band (30 chunks), same total bytes
 - Band 5 (after cache): 0 MB (0 requests, instant)
 - Band 30 (after cache): 0 MB (0 requests, instant)
-Total: 7.7 MB over 1 request
+Total: all bands once, then zero requests
 ```
 
 ### Recommendations
@@ -292,11 +296,9 @@ useEffect(() => {
 
 ### "Memory grows over time; animation slows down after 5 minutes"
 
-**Cause:** Global cache accumulates all tiles × all bands; no automatic cleanup.
+**Cause:** Retained all-bands data is large. It is bounded (terrain: 32 meshes; bitmap: 32 tiles × band count), but a wide product still holds a lot of RAM.
 
-**Workaround:** Disable `cacheAllBands` for datasets with >50 bands and many tiles in view.
-
-**Future improvement:** Add cache eviction policy (LRU or time-based).
+**Workaround:** Keep `cacheAllBands: false` for datasets with >50 bands or many tiles in view.
 
 ### "First tile takes 3–5 seconds; then slider is instant"
 

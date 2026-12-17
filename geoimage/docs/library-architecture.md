@@ -137,7 +137,7 @@ flowchart LR
 
 ## Multi-Band Caching Flow
 
-When `cacheAllBands: true` is enabled, the library implements a smart caching strategy for smooth terrain animation:
+When `cacheAllBands: true` is enabled, the library implements a smart caching strategy for smooth animation on both terrain and bitmap layers:
 
 ```mermaid
 flowchart TD
@@ -152,7 +152,7 @@ flowchart TD
     CheckCache["CogTiles.getTerrainTile()<br/>Check GLOBAL_MULTI_BAND_CACHE<br/>for z_x_y_band_5"]:::cache
     CacheHit["✅ Cache Hit<br/>Return cached TileResult<br/>instantly"]:::cache
     CacheMiss["❌ Cache Miss<br/>Call getTileAllBands()"]:::fetch
-    FetchAll["Fetch All 30 Bands<br/>in 1 HTTP Request"]:::fetch
+    FetchAll["Fetch All Bands<br/>pixel-interleaved: 1 request<br/>band-interleaved: 1 chunk per band"]:::fetch
     Tessellate["Tessellate & Process<br/>Each Band via<br/>Martini/BitmapGenerator"]:::fetch
     PopulateCache["Store All Bands<br/>in GLOBAL_MULTI_BAND_CACHE<br/>z_x_y_band_1 ... z_x_y_band_30"]:::cache
     ReturnBand["Return Band 5<br/>to CogTerrainLayer"]:::fetch
@@ -190,12 +190,17 @@ flowchart TD
    - Type: `Map<string, TileResult>`
 
 2. **Lazy Population**:
-   - First tile that requests band 5 triggers `getTileAllBands()`
-   - All 30 bands are fetched and cached in one HTTP request
+   - First tile that requests band 5 triggers the all-bands read
+   - Terrain: `getTileAllBands()` caches one mesh per band in `GLOBAL_MULTI_BAND_CACHE`
+   - Bitmap: `ensureBitmapAllBands()` reads all bands once and stores decoded raw data per
+     tile and band in a per-instance store bounded to 32 tiles × band count; colouring runs
+     on every render so colour options still apply
+   - A pixel-interleaved file fetches the tile in one request; a band-interleaved file
+     fetches one chunk per band
    - Other tiles in the viewport immediately benefit from the cache
 
 3. **Fallback Logic**:
-   - If `getTileAllBands()` fails or returns empty, seamlessly falls back to normal single-band fetch
+   - If the all-bands read fails or returns empty, seamlessly falls back to normal single-band fetch (bitmap keeps this per tile and per band)
    - No user-visible errors; animation still works, just with network latency
 
 ## AbortSignal Propagation & Tile Cancellation
