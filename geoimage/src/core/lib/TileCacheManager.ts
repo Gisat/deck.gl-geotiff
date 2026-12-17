@@ -26,8 +26,14 @@ export default class TileCacheManager {
     this.reliefMaskCacheMaxSize = opts?.reliefMaskCacheMaxSize ?? 64;
   }
 
-  getTileResultCacheKey(x: number, y: number, z: number, meshMaxError: number, skipTexture: boolean): string {
-    return `${z}/${x}/${y}/${meshMaxError}/${skipTexture ? '1' : '0'}`;
+  /**
+   * @param band Optional band discriminator. The terrain texture is built from the selected
+   * band, so a mesh is only valid for the band it was tessellated from. Omitted when no
+   * channel is selected, keeping the old band-agnostic key.
+   */
+  getTileResultCacheKey(x: number, y: number, z: number, meshMaxError: number, skipTexture: boolean, band?: number | null): string {
+    const base = `${z}/${x}/${y}/${meshMaxError}/${skipTexture ? '1' : '0'}`;
+    return band == null ? base : `${base}/${band}`;
   }
 
   /**

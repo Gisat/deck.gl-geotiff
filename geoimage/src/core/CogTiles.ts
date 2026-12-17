@@ -675,7 +675,9 @@ class CogTiles {
       }
     }
 
-    const cacheKey = this.cache.getTileResultCacheKey(x, y, z, resolvedMeshMaxError, skipTextureFlag);
+    // Band-aware key from the same synchronously captured channel used for the read, so a
+    // mesh is only ever returned for the band it was tessellated from (both layouts).
+    const cacheKey = this.cache.getTileResultCacheKey(x, y, z, resolvedMeshMaxError, skipTextureFlag, channelIndex);
     const existing = this.cache.getTileResult(cacheKey);
 
     if (existing) {

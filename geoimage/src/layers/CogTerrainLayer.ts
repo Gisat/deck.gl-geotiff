@@ -374,7 +374,8 @@ export default class CogTerrainLayer<ExtraPropsT extends object = object> extend
     if (props?.terrainOptions?.useChannel !== oldProps.terrainOptions?.useChannel && this.state.terrainCogTiles) {
       this.state.terrainCogTiles.options.useChannel = props.terrainOptions.useChannel;
       this.state.terrainCogTiles.options.useChannelIndex = null; // Clear derived channel index
-      this.state.terrainCogTiles.clearTileResultCache(); // Invalidate cached tiles from previous channel
+      // No cache clear: tile results are keyed by band, so switching back to a band reuses
+      // its mesh without a refetch or re-tessellation.
     }
 
     // Sync a runtime cacheAllBands toggle (e.g. a "Fetch all bands" button) and invalidate
