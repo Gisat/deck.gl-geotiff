@@ -1,4 +1,4 @@
-import { fromUrl, GeoTIFF, type BlockedSourceOptions } from 'geotiff';
+import { fromUrl, GeoTIFF, type GeoTIFFImage, type BlockedSourceOptions } from 'geotiff';
 
 // Bitmap styling
 import GeoImage from './GeoImage';
@@ -42,6 +42,21 @@ function multiBandCacheGet(key: string): TileResult | undefined {
   GLOBAL_MULTI_BAND_CACHE.delete(key);
   GLOBAL_MULTI_BAND_CACHE.set(key, entry);
   return entry;
+}
+
+/**
+ * Resolves the `samples` argument for `readRasters` from a 0-based channel index.
+ * Only band-interleaved files (PlanarConfiguration=2) can fetch one band's chunks
+ * independently; pixel-interleaved files must read the whole pixel (all samples).
+ * Returns `undefined` (geotiff.js default: all samples) when no channel is selected
+ * or the index is out of range.
+ */
+function resolveReadSamples(image: GeoTIFFImage, channelIndex: number | null | undefined): number[] | undefined {
+  if (channelIndex == null) return undefined;
+  const numSamples = image.getSamplesPerPixel();
+  if (channelIndex < 0 || channelIndex >= numSamples) return undefined;
+  if (image.planarConfiguration !== 2) return undefined;
+  return [channelIndex];
 }
 
 function multiBandCacheSet(key: string, value: TileResult, numBands: number): void {
@@ -366,7 +381,19 @@ class CogTiles {
     return this.tileSize >> clampedDiff;
   }
 
-  async getTileFromImage(tileX: number, tileY: number, zoom: number, fetchSize?: number, signal?: AbortSignal): Promise<TypedArray[] | null> {
+  /**
+   * Snapshot of the requested 0-based channel index. Callers capture this synchronously,
+   * before any await, so a band change mid-fetch cannot redirect an in-flight read.
+   * Returns null when every sample should be read (useChannel/useChannelIndex unset).
+   */
+  private resolveChannelIndex(): number | null {
+    const index = this.options.useChannelIndex != null
+      ? this.options.useChannelIndex
+      : (this.options.useChannel != null ? this.options.useChannel - 1 : null);
+    return index != null && index >= 0 ? index : null;
+  }
+
+  async getTileFromImage(tileX: number, tileY: number, zoom: number, fetchSize?: number, signal?: AbortSignal, channelIndex?: number | null): Promise<TypedArray[] | null> {
     // Create a fresh local AbortController for this specific fetch.
     // We do NOT pass `signal` directly to readRasters because deck.gl may reuse tile
     // objects whose signal is already aborted (same tile re-requested after viewport change).
@@ -389,6 +416,9 @@ class CogTiles {
         this.cache.setImage(imageIndex, imagePromise);
       }
       const targetImage = await imagePromise;
+      // Resolve the sample list from the image itself: band-interleaved files can read
+      // exactly one channel; pixel-interleaved files must read all samples of the pixel.
+      const samples = resolveReadSamples(targetImage, channelIndex);
 
     // --- STEP 1: CALCULATE BOUNDS IN METERS ---
 
@@ -459,16 +489,17 @@ class CogTiles {
     // If the tile is hanging off the edge, we need to manually reconstruct it.
     // We strictly compare against FETCH_SIZE because that is our target buffer dimension.
     if (missingLeft > 0 || missingTop > 0 || readWidth < FETCH_SIZE || readHeight < FETCH_SIZE) {
-      const numChannels = this.options.numOfChannels || 1;
+      // if the valid window is smaller than the tile size, it gets the image size width and height, thus validRasterData.width must be used as below
+      const validRasterData = await targetImage.readRasters({ window, samples, signal: localSignal });
+      // Allocate the destination with the number of samples actually read, not the file's
+      // band count: a band-interleaved single-band read returns one sample per pixel.
+      const numChannels = validRasterData.length || 1;
 
       // Initialize with a TypedArray of the full target size and correct data type
       const validImageData = this.tileReader!.createTileBuffer(this.options.format || 'Float32', FETCH_SIZE, numChannels);
       if (this.options.noDataValue !== undefined) {
         validImageData.fill(this.options.noDataValue);
       }
-
-      // if the valid window is smaller than the tile size, it gets the image size width and height, thus validRasterData.width must be used as below
-      const validRasterData = await targetImage.readRasters({ window, signal: localSignal });
 
       // Place the valid pixel data into the tile buffer.
       for (let band = 0; band < validRasterData.length; band += 1) {
@@ -503,7 +534,7 @@ class CogTiles {
 
     // Case B: Perfect Match (Optimization)
     // If the read window is exactly 256x256 and aligned, we can read directly interleaved.
-    const tileData = await targetImage.readRasters({ window, interleave: true, signal: localSignal });
+    const tileData = await targetImage.readRasters({ window, interleave: true, samples, signal: localSignal });
     return [tileData];
   } catch (error) {
     // If it's a single-error AggregateError, unwrap to the inner error for clearer diagnostics
@@ -578,6 +609,8 @@ class CogTiles {
 
   private async getTerrainTile(x: number, y: number, z: number, bounds: Bounds | undefined, resolvedMeshMaxError: number, cellSizeMeters: number, signal?: AbortSignal, skipTexture?: boolean): Promise<TileResult | null> {
     const skipTextureFlag = skipTexture ?? this.options.skipTexture ?? false;
+    // Capture the band synchronously so a channel change during the fetch cannot mix bands.
+    const channelIndex = this.resolveChannelIndex();
 
     // ── Multi-Band Cache Check ──
     // If cacheAllBands is enabled, check if this tile+band combination is in the cache.
@@ -662,7 +695,7 @@ class CogTiles {
       const isKernel = this.options.useSlope || this.options.useHillshade || this.options.useSwissRelief;
       const scaledTileSize = this.getScaledTileSize(z);
       const requiredSize = scaledTileSize + (isKernel ? 2 : 1);
-      const tileData = await this.getTileFromImage(x, y, z, requiredSize, controller.signal);
+      const tileData = await this.getTileFromImage(x, y, z, requiredSize, controller.signal, channelIndex);
 
       // Empty read (tile fully outside the COG): nothing to tessellate. Do not cache.
       if (!tileData) {
@@ -674,14 +707,16 @@ class CogTiles {
       const raster = tileData[0];
       const noData = this.options.noDataValue;
       if (noData !== undefined && raster) {
-        const numChannels = this.options.numOfChannels || 1;
-        let useChannelIndex = this.options.useChannelIndex ?? (this.options.useChannel ? (this.options.useChannel - 1) : 0);
-        if (useChannelIndex == null) useChannelIndex = 0;
-
         const checkStrategy = this.options.noDataCheck ?? 'full';
 
         const width = requiredSize;
         const height = requiredSize;
+
+        // Derive the sample layout from the buffer we actually read: a band-interleaved
+        // single-band read has stride 1, a pixel-interleaved read has one sample per band.
+        // The requested channel is only an offset when the buffer really is interleaved.
+        const numChannels = Math.max(1, Math.round((raster as any).length / (width * height)));
+        const useChannelIndex = numChannels > 1 ? Math.min(channelIndex ?? 0, numChannels - 1) : 0;
 
         const isNoValue = (v: number) => isF32NoData(v, noData);
 
@@ -843,14 +878,22 @@ class CogTiles {
   }
 
   private async getBitmapTile(x: number, y: number, z: number, bounds: Bounds | undefined, cellSizeMeters: number, meshMaxError?: number, signal?: AbortSignal): Promise<TileResult | null> {
-    const rasterKey = this.cache.getTileCacheKey(x, y, z);
+    // Capture the band synchronously (see resolveChannelIndex).
+    const channelIndex = this.resolveChannelIndex();
+    // Band-interleaved files read one band per tile, so the raster cache must be scoped to
+    // the band; otherwise switching channels returns the previously fetched band. Only a
+    // confirmed pixel-interleaved layout (1) can share one entry; an unknown layout is
+    // treated as band-scoped so a single-band read can never collide with another band.
+    const sharesAcrossBands = this.options.planarConfig === 1;
+    const bandScopedChannel = sharesAcrossBands ? null : channelIndex;
+    const rasterKey = this.cache.getTileCacheKey(x, y, z, bandScopedChannel);
     let rasterPromise = this.cache.getRaster(rasterKey);
 
     const scaledTileSize = this.getScaledTileSize(z);
 
     if (!rasterPromise) {
       const controller = new AbortController();
-      rasterPromise = this.getTileFromImage(x, y, z, scaledTileSize, controller.signal);
+      rasterPromise = this.getTileFromImage(x, y, z, scaledTileSize, controller.signal, channelIndex);
       this.cache.setRaster(rasterKey, rasterPromise);
       rasterPromise.catch(() => this.cache.deleteRaster(rasterKey));
     }

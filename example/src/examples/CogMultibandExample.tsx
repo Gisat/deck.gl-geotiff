@@ -6,8 +6,46 @@ import { MapView } from '@deck.gl/core';
 import { CogBitmapLayer, GeoImageOptions } from '@gisatcz/deckgl-geolib';
 import { COG_BITMAP_EXAMPLES } from './dataSources';
 
+type Layout = 'pixel' | 'band';
+
+const LAYOUT_SOURCES: Record<Layout, string> = {
+  pixel: 'UGANDA_MULTIBAND_PIXEL',
+  band: 'UGANDA_MULTIBAND_BAND',
+};
+
+const LAYOUT_LABELS: Record<Layout, string> = {
+  pixel: 'Pixel',
+  band: 'Band',
+};
+
+const BAND_MIN = 1;
+const BAND_MAX = 10;
+
+const panelStyle: React.CSSProperties = {
+  position: 'absolute',
+  bottom: 16,
+  right: 16,
+  width: 300,
+  padding: 16,
+  background: 'rgba(255, 255, 255, 0.97)',
+  borderRadius: 12,
+  boxShadow: '0 6px 24px rgba(0, 0, 0, 0.18)',
+  fontFamily: 'system-ui, -apple-system, sans-serif',
+  fontSize: 13,
+  color: '#222',
+};
+
+const captionStyle: React.CSSProperties = {
+  fontSize: 11,
+  fontWeight: 600,
+  letterSpacing: 0.6,
+  textTransform: 'uppercase',
+  color: '#6b7280',
+};
+
 function CogMultibandExample() {
-  const [useChannel16, setUseChannel16] = useState(false);
+  const [layout, setLayout] = useState<Layout>('pixel');
+  const [channel, setChannel] = useState(BAND_MIN);
 
   const initialViewState = {
     longitude: 34.25,
@@ -15,14 +53,18 @@ function CogMultibandExample() {
     zoom: 10,
   };
 
+  const source = COG_BITMAP_EXAMPLES[LAYOUT_SOURCES[layout]];
+
   const layers = useMemo(() => {
     const cogLayer = new CogBitmapLayer({
-      id: 'CogBitmapLayer',
-      rasterData: COG_BITMAP_EXAMPLES.UGANDA_MULTIBAND.url,
+      // A CogBitmapLayer does not re-initialize its CogTiles when rasterData changes,
+      // so give each dataset its own id to force a fresh instance when switching layouts.
+      id: `CogBitmapLayer-${layout}`,
+      rasterData: source.url,
       isTiled: true,
       cogBitmapOptions: {
-        ...(COG_BITMAP_EXAMPLES.UGANDA_MULTIBAND.defaultOptions as GeoImageOptions),
-        useChannel: useChannel16 ? 16 : 15,
+        ...(source.defaultOptions as GeoImageOptions),
+        useChannel: channel,
       },
       pickable: true,
       onClick: (info: any) => {
@@ -64,7 +106,7 @@ function CogMultibandExample() {
       tileLayer,
       cogLayer,
     ];
-  }, [useChannel16]);
+  }, [layout, channel]);
 
   return (
     <div>
@@ -80,15 +122,59 @@ function CogMultibandExample() {
           }),
         ]}
       />
-      <div style={{ position: 'absolute', bottom: 0, right: 0, padding: '10px', background: 'white', width: '50%' }}>
-        <label>
-          <input
-            type="checkbox"
-            checked={useChannel16}
-            onChange={(e) => setUseChannel16(e.currentTarget.checked)}
-          />
-          Change band
-        </label>
+      <div style={panelStyle}>
+        <div style={{ ...captionStyle, marginBottom: 8 }}>Interleave</div>
+        <div
+          role="group"
+          aria-label="Interleave layout"
+          style={{ display: 'flex', gap: 4, padding: 3, marginBottom: 18, background: '#f1f3f5', borderRadius: 8 }}
+        >
+          {(Object.keys(LAYOUT_SOURCES) as Layout[]).map((value) => {
+            const active = layout === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setLayout(value)}
+                aria-pressed={active}
+                style={{
+                  flex: 1,
+                  padding: '7px 0',
+                  border: 'none',
+                  borderRadius: 6,
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  transition: 'background 120ms ease, box-shadow 120ms ease',
+                  background: active ? '#ffffff' : 'transparent',
+                  color: active ? '#111827' : '#6b7280',
+                  boxShadow: active ? '0 1px 4px rgba(0, 0, 0, 0.18)' : 'none',
+                }}
+              >
+                {LAYOUT_LABELS[value]}
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 4 }}>
+          <span style={captionStyle}>Band</span>
+          <span style={{ fontSize: 13, fontWeight: 600 }}>{channel}</span>
+        </div>
+        <input
+          type="range"
+          min={BAND_MIN}
+          max={BAND_MAX}
+          step={1}
+          value={channel}
+          aria-label="Band"
+          onChange={(e) => setChannel(Number(e.currentTarget.value))}
+          style={{ width: '100%', accentColor: '#3182bd', cursor: 'pointer' }}
+        />
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#9ca3af' }}>
+          <span>{BAND_MIN}</span>
+          <span>{BAND_MAX}</span>
+        </div>
       </div>
     </div>
   );

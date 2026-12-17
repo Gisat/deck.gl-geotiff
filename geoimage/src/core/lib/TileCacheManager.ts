@@ -30,8 +30,13 @@ export default class TileCacheManager {
     return `${z}/${x}/${y}/${meshMaxError}/${skipTexture ? '1' : '0'}`;
   }
 
-  getTileCacheKey(x: number, y: number, z: number): string {
-    return `${z}/${x}/${y}`;
+  /**
+   * @param samplesKey Optional band discriminator. Band-interleaved COGs read a single
+   * band per tile, so the cached raster is only valid for that band; pixel-interleaved
+   * reads contain every band and omit it so band switches share one entry.
+   */
+  getTileCacheKey(x: number, y: number, z: number, samplesKey?: number | string | null): string {
+    return samplesKey == null ? `${z}/${x}/${y}` : `${z}/${x}/${y}/${samplesKey}`;
   }
 
   // TileResult cache methods
@@ -79,7 +84,12 @@ export default class TileCacheManager {
 
   setRaster(key: string, p: Promise<TypedArray[] | null>): void {
     this.rasterCache.set(key, p);
-    p.catch(() => this.rasterCache.delete(key));
+    // Evict failures and empty/aborted results (null) so the next request retries instead
+    // of caching a permanently blank tile. Only evict if this promise is still the entry.
+    const evict = () => {
+      if (this.rasterCache.get(key) === p) this.rasterCache.delete(key);
+    };
+    p.then((data) => { if (!data) evict(); }, evict);
     if (this.rasterCache.size > this.rasterCacheMaxSize) {
       const oldestKey = this.rasterCache.keys().next().value as string | undefined;
       if (oldestKey) this.rasterCache.delete(oldestKey);

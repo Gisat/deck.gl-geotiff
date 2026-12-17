@@ -60,10 +60,17 @@ export class BitmapGenerator {
     
     optionsLocal.useChannelIndex ??= optionsLocal.useChannel == null ? null : optionsLocal.useChannel - 1;
 
+    // Samples per pixel actually present in the supplied buffer. A band-interleaved
+    // single-band read has stride 1 even though the file itself has many bands, so the
+    // stride must come from the buffer while `numAvailableChannels` keeps the file's band
+    // count (used to validate useChannel).
+    const bufferSamplesPerPixel = rasters.length === 1
+      ? Math.max(1, Math.round(rasters[0].length / (width * height)))
+      : 1;
     // Derive channel count from data if not provided
     // If planar support is added, this logic must be updated to handle both layouts correctly.
     const numAvailableChannels = optionsLocal.numOfChannels ?? 
-      (rasters.length === 1 ? rasters[0].length / (width * height) : rasters.length);
+      (rasters.length === 1 ? bufferSamplesPerPixel : rasters.length);
 
     if (optionsLocal.useReliefGlaze) {
       if (rasters.length >= 1) {
@@ -124,14 +131,19 @@ export class BitmapGenerator {
         }
       }
     } else if (optionsLocal.useChannelIndex < numAvailableChannels && optionsLocal.useChannelIndex >= 0) {
-      const isInterleaved = rasters.length === 1 && numAvailableChannels > 1;
-      const channel = isInterleaved ? rasters[0] : (rasters[optionsLocal.useChannelIndex] ?? rasters[0]);
-      const samplesPerPixel = isInterleaved ? numAvailableChannels : 1;
+      const isInterleavedBuffer = rasters.length === 1 && bufferSamplesPerPixel > 1;
+      const channel = isInterleavedBuffer ? rasters[0] : (rasters[optionsLocal.useChannelIndex] ?? rasters[0]);
+      const samplesPerPixel = isInterleavedBuffer ? bufferSamplesPerPixel : 1;
+      // Single-sample buffers carry no per-pixel channel offset; the file-level channel
+      // index is only used to pick the band, so colouring starts at offset 0.
+      const colorOptions: GeoImageOptions = isInterleavedBuffer
+        ? optionsLocal
+        : { ...optionsLocal, useChannelIndex: 0 };
 
-      if (optionsLocal.useAutoRange) {
-        optionsLocal.colorScaleValueRange = this.getMinMax(channel, optionsLocal, samplesPerPixel);
+      if (colorOptions.useAutoRange) {
+        colorOptions.colorScaleValueRange = this.getMinMax(channel, colorOptions, samplesPerPixel);
       }
-      imageData.data.set(this.getColorValue(channel, optionsLocal, size, samplesPerPixel));
+      imageData.data.set(this.getColorValue(channel, colorOptions, size, samplesPerPixel));
     } else {
       // if user defined channel does not exist
       /* eslint-disable no-console */

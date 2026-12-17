@@ -8,6 +8,14 @@ export interface CogDataSource {
   defaultOptions?: Partial<GeoImageOptions>;
 }
 
+const MULTIBAND_OPTIONS: Partial<GeoImageOptions> = {
+  noDataValue: 0,
+  useChannel: 1,
+  useHeatMap: true,
+  colorScale: ['#eff3ff','#bdd7e7','#6baed6','#3182bd','#08519c'],
+  colorScaleValueRange: [0, 100],
+};
+
 export const COG_BITMAP_EXAMPLES: Record<string, CogDataSource> = {
   // --- REGIONAL PROJECTS ---
   NEPAL_SNOW: {
@@ -21,16 +29,20 @@ export const COG_BITMAP_EXAMPLES: Record<string, CogDataSource> = {
       colorScaleValueRange: [0, 300],
     },
   },
-  UGANDA_MULTIBAND: {
-    name: 'Uganda Multiband',
-    url: 'https://eu-central-1.linodeobjects.com/gisat-data/3DFlus_GST-22/deck.gl-geotiff/examples/dataSources/cog_bitmap/cog_UG_hanpp_luc_multiband.tif',
-    defaultOptions: {
-      noDataValue: 0,
-      useChannel: 15,
-      useHeatMap: true,
-      colorScale: ['#eff3ff','#bdd7e7','#6baed6','#3182bd','#08519c'],
-      colorScaleValueRange: [0, 100],
-    },
+  // The same 10-band data re-encoded per layout to compare reads:
+  // PIXEL (PlanarConfiguration=1) fetches every band per tile; BAND (PlanarConfiguration=2)
+  // can fetch a single band's tiles. Use the network panel to compare bytes per band switch.
+  UGANDA_MULTIBAND_PIXEL: {
+    name: 'Uganda Multiband (pixel-interleaved)',
+    url: 'https://eu-central-1.linodeobjects.com/gisat-data/3DFlus_GST-22/deck.gl-geotiff/examples/dataSources/cog_bitmap/cog_UG_hanpp_luc_multiband_10band_pixel.tif',
+    description: 'PlanarConfiguration=1 — a band switch refetches the whole pixel chunk.',
+    defaultOptions: MULTIBAND_OPTIONS,
+  },
+  UGANDA_MULTIBAND_BAND: {
+    name: 'Uganda Multiband (band-interleaved)',
+    url: 'https://eu-central-1.linodeobjects.com/gisat-data/3DFlus_GST-22/deck.gl-geotiff/examples/dataSources/cog_bitmap/cog_UG_hanpp_luc_multiband_10band_band.tif',
+    description: 'PlanarConfiguration=2 — a band switch fetches only that band.',
+    defaultOptions: MULTIBAND_OPTIONS,
   },
   GEORGIA_LC: {
     name: 'Georgia Land Cover',
