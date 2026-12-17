@@ -158,28 +158,22 @@ class CogTiles {
         const blockSize = this.options.blockSize ?? 65536;
         const cog = await (fromUrl as any)(url, { blockSize } as BlockedSourceOptions);
         const imagePromise = cog.getImage();
-        this.cache.setImage(0, imagePromise);  // Cache base image (index 0) to avoid re-fetching during getTileFromImage
         const image = await imagePromise;
         const fileDirectory = image.fileDirectory;
 
-        // Superseded by a newer init: stop without writing state.
-        if (sequence !== this.initSequence) return;
-
-        this.cog = cog;
-        this.cogOrigin = image.getOrigin();
-
-        this.options.noDataValue ??= getNoDataValue(image);
-        this.options.format ??= await getDataTypeFromTags(fileDirectory) as GeoImageOptions['format'];
-
-        this.options.numOfChannels = fileDirectory.getValue('SamplesPerPixel');
-        this.options.planarConfig = fileDirectory.getValue('PlanarConfiguration');
+        // Read everything this init needs before touching shared state. A superseded init
+        // must not write the image cache or COG fields, otherwise a slower older init can
+        // clobber the newer init's dataset (see the single guard below).
+        const format = this.options.format ?? await getDataTypeFromTags(fileDirectory) as GeoImageOptions['format'];
+        const numOfChannels = fileDirectory.getValue('SamplesPerPixel');
+        const planarConfig = fileDirectory.getValue('PlanarConfiguration');
 
         // Load per-band descriptions from GDAL_METADATA tag
-        const numBands = this.options.numOfChannels ?? 1;
+        const numBands = numOfChannels ?? 1;
         const descriptions: string[] = Array(numBands).fill('');
-        
-        if (image.fileDirectory.hasTag('GDAL_METADATA')) {
-          const gdalMetadataStr = await image.fileDirectory.loadValue('GDAL_METADATA');
+
+        if (fileDirectory.hasTag('GDAL_METADATA')) {
+          const gdalMetadataStr = await fileDirectory.loadValue('GDAL_METADATA');
           // Parse XML GDAL metadata to extract per-band descriptions.
           // Regex is flexible with attribute order; GDAL generates items with name="DESCRIPTION"
           // before sample="N", but [^>]* allows other attributes to appear in any order.
@@ -199,17 +193,30 @@ class CogTiles {
             console.debug('[CogTiles] GDAL_METADATA present but no DESCRIPTION items found');
           }
         }
-        this.bandDescriptions = descriptions;
 
-        [this.cogZoomLookup, this.cogResolutionLookup] = await buildCogZoomResolutionLookup(this.cog!);
+        const [cogZoomLookup, cogResolutionLookup] = await buildCogZoomResolutionLookup(cog);
+        const imageCount = await cog.getImageCount();
 
-        // Superseded by a newer init: stop without writing state.
+        // Superseded by a newer init: stop without writing any shared state.
         if (sequence !== this.initSequence) return;
 
-    // Only compute quantized meshMaxError lookup for terrain COGs
-    if (this.options.type === 'terrain') {
-      this.computeMeshMaxErrorLookup();
-    }
+        this.cache.setImage(0, imagePromise);  // Cache base image (index 0) to avoid re-fetching during getTileFromImage
+
+        this.cog = cog;
+        this.cogOrigin = image.getOrigin();
+
+        this.options.noDataValue ??= getNoDataValue(image);
+        this.options.format = format;
+        this.options.numOfChannels = numOfChannels;
+        this.options.planarConfig = planarConfig;
+        this.bandDescriptions = descriptions;
+        this.cogZoomLookup = cogZoomLookup;
+        this.cogResolutionLookup = cogResolutionLookup;
+
+        // Only compute quantized meshMaxError lookup for terrain COGs
+        if (this.options.type === 'terrain') {
+          this.computeMeshMaxErrorLookup();
+        }
 
         this.tileSize = image.getTileWidth();
 
@@ -222,11 +229,8 @@ class CogTiles {
         }
 
         this.zoomRange = calculateZoomRange(
-          this.tileSize, image.getResolution()[0], await this.cog!.getImageCount()
+          this.tileSize, image.getResolution()[0], imageCount
         );
-
-        // Final guard: another init may have started during getImageCount().
-        if (sequence !== this.initSequence) return;
 
         this.bounds = calculateBoundsAsLatLon(image.getBoundingBox());
 

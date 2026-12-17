@@ -291,7 +291,19 @@ export default class CogTerrainLayer<ExtraPropsT extends object = object> extend
     // Guard against a newer init superseding this one (dataset changed while loading).
     const sequence = ++this.initSequence;
     const cogTiles = this.state.terrainCogTiles;
-    await cogTiles.initializeCog(this.props.elevationData as any);
+
+    // Errors are caught here so every call site (initializeState, updateState) is safe:
+    // deck.gl does not await initializeState, so a rejected init would otherwise become
+    // an unhandled rejection. Leave the layer uninitialized so the next update retries.
+    try {
+      await cogTiles.initializeCog(this.props.elevationData as any);
+    } catch (error) {
+      if (sequence === this.initSequence && cogTiles === this.state.terrainCogTiles) {
+        log.error(`CogTerrainLayer: failed to initialize COG from ${this.props.elevationData}`, error)();
+        this.setState({ initialized: false });
+      }
+      return;
+    }
 
     if (sequence !== this.initSequence || cogTiles !== this.state.terrainCogTiles) {
       return;
@@ -414,7 +426,7 @@ export default class CogTerrainLayer<ExtraPropsT extends object = object> extend
     } else if (elevationDataChanged) {
       // A supplied cogTiles owns its own dataset; do not re-init it from inside this layer.
       if (props.cogTiles) {
-        log.warn('CogTerrainLayer: elevationData is ignored when the cogTiles prop is set; the CogTiles instance controls its dataset.');
+        log.warn('CogTerrainLayer: elevationData is ignored when the cogTiles prop is set; the CogTiles instance controls its dataset.')();
       } else {
         // Re-init the layer-owned CogTiles for the new URL. Blank the layer until the new
         // header is loaded so old terrain does not linger under the new extent.
