@@ -99,7 +99,12 @@ export type GeoImageOptions = {
     disableLighting?: boolean,
 
     // --- Animation / Caching ---
-    /** When true, fetch and cache all bands for a tile on first access. Enables instant slider animation. */
+    /**
+     * When true, fetch every band of a tile on first access and retain it for instant band
+     * switching (bitmap: decoded raw data per tile and band; terrain: one mesh per band).
+     * Works for both planar layouts. Band-interleaved files fetch one chunk per band rather
+     * than a single request. Bounded to 32 tiles × band count in memory.
+     */
     cacheAllBands?: boolean,
     /** When true, bypass the Web Worker pool for terrain tessellation. Set this for smooth animation during rapid band changes (e.g., slider scrubbing). Default: false */
     disableWorkerPool?: boolean,

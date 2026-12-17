@@ -113,6 +113,13 @@ class CogTiles {
   private tileReader?: TileReader;
   private workerPool?: any; // TerrainWorkerPool (for terrain tiles)
 
+  // Bitmap cacheAllBands store: decoded raw data per tile and band so band switches never
+  // refetch. Bounded to BITMAP_ALL_BANDS_CACHE_TILES × band count, like the terrain mesh cache.
+  private bitmapBandCache = new Map<string, TypedArray>();
+  // In-flight all-bands reads, deduped per tile.
+  private bitmapAllBandsInFlight = new Map<string, Promise<void>>();
+  private static readonly BITMAP_ALL_BANDS_CACHE_TILES = 32;
+
   // Store initialization promise to prevent concurrent duplicate initializations
   private initializePromise?: Promise<void>;
 
@@ -279,6 +286,7 @@ class CogTiles {
    */
   private clearUrlScopedState(): void {
     this.cache.clearAll();
+    this.clearBitmapBandCache();
     // Clear multi-band cache entries for the old URL to prevent stale data
     const oldUrl = this.lastInitializedUrl ?? this.initializingUrl;
     if (oldUrl !== undefined) {
@@ -877,9 +885,100 @@ class CogTiles {
     }, this.options, meshMaxError ?? 4.0, this.workerPool, signal);
   }
 
+  /** Drops the bitmap cacheAllBands store (e.g. when the layer toggles caching off). */
+  clearBitmapBandCache(): void {
+    this.bitmapBandCache.clear();
+    this.bitmapAllBandsInFlight.clear();
+  }
+
+  private storeBitmapBand(tileKey: string, band: number, data: TypedArray): void {
+    this.bitmapBandCache.set(`${tileKey}/${band}`, data);
+    const limit = CogTiles.BITMAP_ALL_BANDS_CACHE_TILES * Math.max(1, this.getNumChannels());
+    while (this.bitmapBandCache.size > limit) {
+      const oldest = this.bitmapBandCache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.bitmapBandCache.delete(oldest);
+    }
+  }
+
+  /**
+   * Reads every band of a tile once and stores one padded array per band. The read is
+   * deliberately not tied to any single tile's abort signal: concurrent tiles share it,
+   * and a cancelled viewport should not poison the shared cache for the next band switch.
+   * Callers check their own signal after awaiting.
+   */
+  private async ensureBitmapAllBands(
+    x: number,
+    y: number,
+    z: number,
+    fetchSize: number,
+    tileKey: string,
+  ): Promise<void> {
+    const existing = this.bitmapAllBandsInFlight.get(tileKey);
+    if (existing) return existing;
+
+    const task = (async () => {
+      try {
+        const tileData = await this.getTileFromImage(x, y, z, fetchSize, undefined, null);
+        if (!tileData) return;
+        const interleaved = tileData[0];
+        const pixels = fetchSize * fetchSize;
+        const bands = Math.max(1, Math.round(interleaved.length / pixels));
+        for (let band = 0; band < bands; band++) {
+          let bandData: TypedArray;
+          if (bands === 1) {
+            bandData = interleaved;
+          } else {
+            const Ctor: any = (interleaved as any).constructor;
+            bandData = new Ctor(pixels);
+            for (let i = 0; i < pixels; i++) bandData[i] = interleaved[i * bands + band];
+          }
+          this.storeBitmapBand(tileKey, band, bandData);
+        }
+      } catch {
+        // All-bands read failed for this tile; leave the store empty so the caller falls
+        // back to the normal single-band read for this tile.
+      } finally {
+        this.bitmapAllBandsInFlight.delete(tileKey);
+      }
+    })();
+
+    this.bitmapAllBandsInFlight.set(tileKey, task);
+    return task;
+  }
+
   private async getBitmapTile(x: number, y: number, z: number, bounds: Bounds | undefined, cellSizeMeters: number, meshMaxError?: number, signal?: AbortSignal): Promise<TileResult | null> {
     // Capture the band synchronously (see resolveChannelIndex).
     const channelIndex = this.resolveChannelIndex();
+    const scaledTileSize = this.getScaledTileSize(z);
+
+    // cacheAllBands: fetch every band of the tile once, retain raw data per band, and colour
+    // the requested band on render so later colour-option changes still apply.
+    if (this.options.cacheAllBands && channelIndex != null) {
+      const tileKey = this.cache.getTileCacheKey(x, y, z);
+      const bandKey = `${tileKey}/${channelIndex}`;
+      let bandRaster = this.bitmapBandCache.get(bandKey);
+      if (bandRaster) {
+        // LRU touch: re-insert so a still-visible tile is not evicted before older entries.
+        this.bitmapBandCache.delete(bandKey);
+        this.bitmapBandCache.set(bandKey, bandRaster);
+      } else {
+        await this.ensureBitmapAllBands(x, y, z, scaledTileSize, tileKey);
+        bandRaster = this.bitmapBandCache.get(bandKey);
+      }
+      if (bandRaster) {
+        if (signal?.aborted) return null;
+        return this.geo.getMap({
+          rasters: [bandRaster],
+          width: scaledTileSize,
+          height: scaledTileSize,
+          bounds: bounds ?? [0, 0, 0, 0],
+          cellSizeMeters,
+        }, { ...this.options, useChannelIndex: 0, numOfChannels: 1 }, meshMaxError ?? 4.0, this.workerPool);
+      }
+      // All-bands read failed for this tile: fall back to the single-band read below.
+    }
+
     // Band-interleaved files read one band per tile, so the raster cache must be scoped to
     // the band; otherwise switching channels returns the previously fetched band. Only a
     // confirmed pixel-interleaved layout (1) can share one entry; an unknown layout is
@@ -888,8 +987,6 @@ class CogTiles {
     const bandScopedChannel = sharesAcrossBands ? null : channelIndex;
     const rasterKey = this.cache.getTileCacheKey(x, y, z, bandScopedChannel);
     let rasterPromise = this.cache.getRaster(rasterKey);
-
-    const scaledTileSize = this.getScaledTileSize(z);
 
     if (!rasterPromise) {
       const controller = new AbortController();
